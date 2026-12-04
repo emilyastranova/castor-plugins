@@ -1,7 +1,7 @@
 # Castor's first agent type (docs/PLUGINS.md, "Agent types"): Salt minions as Castor agents.
 id: saltstack
 name: SaltStack minions
-version: 1.1.0
+version: 1.2.0
 castor: ">=1.12"
 publisher: emilyastranova
 description: "Run Castor's jobs on Salt minions through the Salt master's REST API (salt-api): each minion you add is an agent, tagged from its grains."
@@ -17,7 +17,7 @@ network: []
 agent_types:
   - name: minion
     label: Salt minion
-    description: Minions that answer the Salt master (the target below). Jobs run as shell commands through cmd.run_all.
+    description: Minions that answer the Salt master (the target below). Jobs run through cmd.run_all, in sh (PowerShell on Windows).
     icon: grain
     max_concurrency: 2
     refresh_minutes: 10
@@ -59,9 +59,15 @@ settings:
     per_user: never
   - name: workdir
     label: Job directory
-    description: Where on a minion each job gets its own directory (CASTOR_WORK).
+    description: Where on a Linux or Unix minion each job gets its own directory (CASTOR_WORK).
     type: text
     default: /var/tmp/castor
+    per_user: never
+  - name: windows_workdir
+    label: Job directory on Windows
+    description: The same on Windows minions, which run commands in PowerShell.
+    type: text
+    default: C:\ProgramData\castor
     per_user: never
   - name: tag_grains
     label: Grains as tags

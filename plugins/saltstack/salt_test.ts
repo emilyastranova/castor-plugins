@@ -1,6 +1,6 @@
 // deno test   (a fake salt-api; no network)
 import { type IO, type Job, runOnMinion } from "./jobs.ts";
-import { machineOf, pemCerts, Salt } from "./salt.ts";
+import { isWindows, machineOf, pemCerts, psq, Salt } from "./salt.ts";
 
 function assert(ok: unknown, why: string): asserts ok {
   if (!ok) throw new Error(why);
@@ -52,7 +52,10 @@ function fakeApi() {
     const env = (low.kwarg?.env ?? {}) as Record<string, string>;
     if (env.CASTOR_FILE_PATH) files.set(env.CASTOR_FILE_PATH, atob(env.CASTOR_FILE_DATA));
     let out = { retcode: 0, stdout: "", stderr: "" };
-    if (cmd === "nmap --version") out = { retcode: 127, stdout: "", stderr: "not found" };
+    if (cmd.includes("Get-ChildItem")) out = { retcode: 0, stdout: "C:\\ProgramData\\Castor\\0b8c2f1e-1111-4a4a-9e9e-123456789abc\\artifacts\\report.txt\r\n", stderr: "" };
+    else if (cmd.includes(".Length")) out = { retcode: 0, stdout: "5", stderr: "" };
+    else if (cmd.includes("ToBase64String")) out = { retcode: 0, stdout: btoa("hello"), stderr: "" };
+    else if (cmd === "nmap --version") out = { retcode: 127, stdout: "", stderr: "not found" };
     else if (cmd.includes("find 'artifacts'")) out = { retcode: 0, stdout: "artifacts/report.txt\n", stderr: "" };
     else if (cmd.startsWith("stat")) out = { retcode: 0, stdout: "5\n", stderr: "" };
     else if (cmd.startsWith("base64")) out = { retcode: 0, stdout: btoa("hello"), stderr: "" };
@@ -188,4 +191,41 @@ Deno.test("a PEM pasted on one line is read back", () => {
     said = String((e as Error).message);
   }
   assert(said.includes("isn't PEM"), said);
+});
+
+Deno.test("Windows minions run PowerShell, never /bin/sh", async () => {
+  const api = fakeApi();
+  const salt = new Salt(SETTINGS, api.fetcher);
+  const { it, lines, artifacts } = io();
+  const secret = "s3cr3t";
+  const res = await runOnMinion(salt, SETTINGS, "web01", job({
+    command: "whoami", files: [{ path: ".castor/creds/key", env: "CASTOR_VAR_KEY", mode: 0o600, data: btoa(secret) }], artifacts: ["artifacts/**"],
+  }), it, 1, true);
+  assert(res.exitCode === 0 && !res.error, JSON.stringify(res));
+  const cmds = api.calls.filter((c) => c.fun === "cmd.run_all");
+  assert(cmds.every((c) => c.kwarg?.shell === "powershell" && c.kwarg?.python_shell === false), "every call in PowerShell");
+  assert(cmds.every((c) => !String(c.arg?.[0]).includes('"')), "no double quotes for Salt to escape");
+  const dir = "C:\\ProgramData\\castor\\0b8c2f1e-1111-4a4a-9e9e-123456789abc";
+  const started = api.calls.find((c) => c.client === "local_async")!;
+  assert(started.kwarg?.cwd === dir, String(started.kwarg?.cwd));
+  const env = started.kwarg?.env as Record<string, string>;
+  assert(env.CASTOR_WORK === dir && env.CASTOR_VAR_KEY === `${dir}\\.castor\\creds\\key`, JSON.stringify(env));
+  assert(api.files.get(env.CASTOR_VAR_KEY) === secret, "the variable file written from env");
+  assert(!api.calls.some((c) => String(c.arg?.[0]).includes(secret) || String(c.arg?.[0]).includes(btoa(secret))), "no secret in a command line");
+  // The command is a script under .castor\, run as a script block; the job's variables are PowerShell's too.
+  const script = api.files.get(`${dir}\\.castor\\command.ps1`)!;
+  assert(script.includes("\nwhoami\n") && script.includes("'CASTOR_VAR_KEY'") && script.includes("'CASTOR_WORK'"), script);
+  assert(!script.includes(secret), "no value in the script");
+  assert(String(started.arg?.[0]).startsWith("& ([ScriptBlock]::Create("), String(started.arg?.[0]));
+  assert(String(cmds[0].arg?.[0]).includes("icacls"), "the secrets' folder locked down");
+  assert(lines.some(([, d]) => d.includes("ran & ([ScriptBlock]")), JSON.stringify(lines));
+  assert(artifacts["artifacts/report.txt"] === "hello", JSON.stringify(artifacts));
+  assert(String(api.calls.at(-1)!.arg?.[0]).includes("Remove-Item -LiteralPath"), "the variable files removed afterwards");
+});
+
+Deno.test("telling Windows minions apart, and quoting for PowerShell", () => {
+  assert(isWindows({ facts: { kernel: "Windows" }, os: "Windows-2022Server" }), "kernel grain");
+  assert(!isWindows({ facts: { kernel: "Linux" }, os: "Windows lookalike" }), "the grain wins");
+  assert(isWindows({ os: "Microsoft Windows Server 2022" }) && !isWindows({ os: "Ubuntu-24.04" }) && !isWindows(undefined), "from the OS");
+  assert(psq("it's") === "'it''s'" && psq("a\u2019b") === "'a\u2019\u2019b'", psq("it's"));
 });

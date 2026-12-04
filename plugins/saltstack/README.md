@@ -16,6 +16,13 @@ tag, project limits apply, and its output, results and artifacts come back like 
 - **Tools:** a command's tool is checked on the minion with its host check; with **Install tools**
   on, a missing one is installed with the tool's install command. Container-only tools can't run
   here (minions run shell commands).
+- **Windows minions** (Salt's `kernel` grain is `Windows`) run commands in **PowerShell** (Windows
+  PowerShell or `pwsh`, whichever Salt finds as `powershell`), in their own directory under
+  `C:\ProgramData\castor` (a setting). Write the command for PowerShell (`whoami`,
+  `Get-Service`, `nmap.exe -oX scan.xml …`); the job's variables are PowerShell variables too, so a
+  library command's `"${CASTOR_WORK}"` and `"${CASTOR_VAR_…}"` work as they do in sh, though most
+  library commands are written for sh. The exit code is the last command's, as in sh. The variable
+  files' folder is readable only by the minion's account, SYSTEM and Administrators.
 - **Artifacts:** the files a command declares, and anything under `artifacts/`, are sent back
   (up to 20 MB each).
 

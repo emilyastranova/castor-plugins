@@ -10,6 +10,7 @@ export interface SaltSettings {
   eauth?: string;
   target?: string;
   workdir?: string;
+  windows_workdir?: string;
   tag_grains?: string;
   install_tools?: boolean;
   /** PEM of the CA that signed salt-api's certificate (a private CA), on top of Deno's own roots. */
@@ -60,10 +61,31 @@ export function q(s: string): string {
   return `'${s.replaceAll("'", `'"'"'`)}'`;
 }
 
+/** PowerShell-quote one word (single quotes; PowerShell also takes the curly ones as quotes). */
+export function psq(s: string): string {
+  return `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, (c) => c + c)}'`;
+}
+
+/** The shell a minion's commands go through: sh, or PowerShell on Windows. */
+export type ShellName = "sh" | "powershell";
+
+/** Is this minion Windows (Salt's kernel grain)? */
+export function isWindows(machine: { os?: string; facts?: Record<string, unknown> } | undefined): boolean {
+  const kernel = machine?.facts?.kernel;
+  return typeof kernel === "string" ? kernel.toLowerCase() === "windows" : /^(windows|microsoft)/i.test(machine?.os ?? "");
+}
+
 /** A job's directory on the minion: its own, under the workdir. */
-export function jobDir(workdir: string | undefined, jobId: string): string {
+export function jobDir(workdir: string | undefined, jobId: string, windows = false): string {
   if (!/^[A-Za-z0-9-]+$/.test(jobId)) throw new SaltError(`not a job id: ${jobId}`);
+  if (windows) return `${(workdir || "C:\\ProgramData\\castor").replace(/[\\/]+$/, "")}\\${jobId}`;
   return `${(workdir || "/var/tmp/castor").replace(/\/+$/, "")}/${jobId}`;
+}
+
+/** cmd.run_all's shell arguments. PowerShell gets an argument list (no cmd.exe in between, so
+ *  nothing but PowerShell reads the command); sh gets the command as a shell line. */
+function shellArgs(shell: ShellName | undefined): Record<string, unknown> {
+  return shell === "powershell" ? { python_shell: false, shell: "powershell" } : { python_shell: true, shell: "/bin/sh" };
 }
 
 /**
@@ -149,8 +171,8 @@ export class Salt {
   }
 
   /** Start cmd.run_all on one minion (asynchronously): its job id. */
-  async start(minion: string, cmd: string, opts: { cwd?: string; env?: Record<string, string>; timeout?: number | null } = {}): Promise<string> {
-    const kwarg: Record<string, unknown> = { python_shell: true, shell: "/bin/sh" };
+  async start(minion: string, cmd: string, opts: { cwd?: string; env?: Record<string, string>; timeout?: number | null; shell?: ShellName } = {}): Promise<string> {
+    const kwarg: Record<string, unknown> = shellArgs(opts.shell);
     if (opts.cwd) kwarg.cwd = opts.cwd;
     if (opts.env && Object.keys(opts.env).length) kwarg.env = opts.env; // in the request body, never in the command line
     if (opts.timeout) kwarg.timeout = opts.timeout;
@@ -177,9 +199,9 @@ export class Salt {
   }
 
   /** Run and wait (short helper commands: setting up, collecting files). */
-  async run(minion: string, cmd: string, opts: { cwd?: string; env?: Record<string, string> } = {}): Promise<RunResult> {
+  async run(minion: string, cmd: string, opts: { cwd?: string; env?: Record<string, string>; shell?: ShellName } = {}): Promise<RunResult> {
     const out = (await this.call({ client: "local", tgt: minion, tgt_type: "list", fun: "cmd.run_all", arg: [cmd],
-      kwarg: { python_shell: true, shell: "/bin/sh", ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(opts.env ? { env: opts.env } : {}) } })) as Record<string, unknown>;
+      kwarg: { ...shellArgs(opts.shell), ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(opts.env ? { env: opts.env } : {}) } })) as Record<string, unknown>;
     const r = out?.[minion] as Record<string, unknown> | string | undefined;
     if (r === undefined) throw new SaltError(`${minion} didn't answer`);
     if (typeof r !== "object") return { retcode: 1, stdout: "", stderr: String(r) };
