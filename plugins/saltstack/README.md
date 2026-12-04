@@ -23,13 +23,21 @@ tag, project limits apply, and its output, results and artifacts come back like 
 
 ## Set up
 
-1. salt-api on the master, with a certificate this Castor server trusts, and an external-auth user
-   allowed `cmd.run_all`, `grains.items` and `saltutil.kill_job` on the minions (and `@jobs` for
-   `/jobs`), e.g. in the master config:
+1. salt-api on the master, and an external-auth user allowed `cmd.run_all`, `grains.items` and
+   `saltutil.kill_job` on the minions (and `@jobs` for `/jobs`). In the master config:
 
    ```yaml
+   # Salt 3006 and later: the clients the plugin uses. `runner` too, because
+   # GET /jobs/<jid> goes through it (without it: 400 Client disabled: 'runner').
+   netapi_enable_clients:
+     - local
+     - local_async
+     - runner
+
    external_auth:
-     pam:
+     file:
+       ^filename: /etc/salt/castor-users
+       ^hashtype: sha256
        castor:
          - 'web*':
            - cmd.run_all
@@ -38,8 +46,19 @@ tag, project limits apply, and its output, results and artifacts come back like 
          - '@jobs'
    ```
 
-2. Install the plugin (Settings → Plugins), set the **Salt API URL**, **Username** and
-   **Password**, and turn it on.
+   with `/etc/salt/castor-users` holding `castor:<sha256 of the password>` (readable by the `salt`
+   user only). `file` is used here because the Debian and onedir packages run the master as the
+   unprivileged `salt` user, which can't read `/etc/shadow`, so `pam` can't check passwords; `pam`,
+   `ldap` and the others work where the master can use them (set **External auth** to match).
+
+2. Install the plugin (Settings → Plugins), set the **Salt API URL**, **Username**, **Password**
+   and **External auth**, and turn it on.
+
+   salt-api's certificate must be one the plugin trusts. A publicly trusted one needs nothing more.
+   For one from a private or internal CA (a `*.internal` or `*.lan` master), paste the CA's
+   certificate into **CA certificate (PEM)**. Adding the CA to the host's or the server container's
+   trust store doesn't help: plugins use Deno's own list of CAs, and Castor doesn't hand them its
+   environment (so `DENO_CERT` doesn't reach them either).
 3. Agents → **Add from a plugin** → **Salt minion**: pick minions, tags and projects.
 
 ## Work on it

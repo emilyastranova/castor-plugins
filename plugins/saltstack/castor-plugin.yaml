@@ -1,7 +1,7 @@
 # Castor's first agent type (docs/PLUGINS.md, "Agent types"): Salt minions as Castor agents.
 id: saltstack
 name: SaltStack minions
-version: 1.0.0
+version: 1.1.0
 castor: ">=1.12"
 publisher: emilyastranova
 description: "Run Castor's jobs on Salt minions through the Salt master's REST API (salt-api): each minion you add is an agent, tagged from its grains."
@@ -24,10 +24,15 @@ agent_types:
 settings:
   - name: api_url
     label: Salt API URL
-    description: "salt-api (rest_cherrypy) on the master, e.g. https://salt.example.com:8000. The plugin may reach this host and no other. It needs a certificate this server trusts."
+    description: "salt-api (rest_cherrypy) on the master, e.g. https://salt.example.com:8000. The plugin may reach this host and no other. A certificate from a private CA needs the CA below."
     type: text
     required: true
     network: true
+    per_user: never
+  - name: ca_cert
+    label: CA certificate (PEM)
+    description: "For a salt-api certificate from a private or internal CA: paste the CA's certificate (-----BEGIN CERTIFICATE-----…), or several. Publicly trusted certificates need nothing here."
+    type: text
     per_user: never
   - name: username
     label: Username

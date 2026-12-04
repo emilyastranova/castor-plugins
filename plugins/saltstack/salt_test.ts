@@ -1,6 +1,6 @@
 // deno test   (a fake salt-api; no network)
 import { type IO, type Job, runOnMinion } from "./jobs.ts";
-import { machineOf, Salt } from "./salt.ts";
+import { machineOf, pemCerts, Salt } from "./salt.ts";
 
 function assert(ok: unknown, why: string): asserts ok {
   if (!ok) throw new Error(why);
@@ -138,4 +138,54 @@ Deno.test("a wrong password says so", async () => {
   let said = "";
   await salt.minions().catch((e) => (said = String(e.message)));
   assert(said.includes("refused"), said);
+});
+
+// A throwaway CA (no key kept anywhere): what someone pastes for a salt-api on a private CA.
+const TEST_CA = `-----BEGIN CERTIFICATE-----
+MIIBiTCCAS+gAwIBAgIUTAWLomlDFdg1TCTW/zu+hG/S7MowCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOQ2FzdG9yIHRlc3QgQ0EwIBcNMjYxMjA0MDMxNzUwWhgPMjEy
+NjExMTAwMzE3NTBaMBkxFzAVBgNVBAMMDkNhc3RvciB0ZXN0IENBMFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAEXCC2xBUnWFmt93qCXpZDU+ukc7D00gqW4hdGu4HD
+KWKrUu01Xg31uwaiDgXFQV1rnzgIrBlINV3BpIOn3zghxKNTMFEwHQYDVR0OBBYE
+FMOfblJdq5bjzdWTPkHHpU5bLO+FMB8GA1UdIwQYMBaAFMOfblJdq5bjzdWTPkHH
+pU5bLO+FMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgf4o4EYp9
+BG/OckhUi7mIUThEvooSFhdICeUP1tMZCwYCIQDr53QNrQAj3wA8l5V3qgz97cdT
+x3fo5nC73qZ9FV63Xw==
+-----END CERTIFICATE-----`;
+
+Deno.test("a private CA's certificate goes with every request", async () => {
+  const api = fakeApi();
+  const seen: unknown[] = [];
+  const fetcher = (url: string, init?: RequestInit & { client?: Deno.HttpClient }) => {
+    seen.push(init?.client);
+    return api.fetcher(url, init);
+  };
+  const salt = new Salt({ ...SETTINGS, ca_cert: TEST_CA }, fetcher);
+  try {
+    assert(salt.client, "no client for the CA");
+    await salt.minions();
+    await salt.result(await salt.start("web01", "uptime"), "web01"); // login, grains, start, /jobs
+    assert(seen.length === 4 && seen.every((c) => c === salt.client), "a request went without the CA");
+  } finally {
+    salt.client?.close();
+  }
+  // Without one, fetch is left as it was.
+  const plain = new Salt(SETTINGS, (url, init) => (seen.push(init?.client), api.fetcher(url, init)));
+  await plain.minions();
+  assert(!plain.client && seen.at(-1) === undefined, "a client without a CA");
+});
+
+Deno.test("a PEM pasted on one line is read back", () => {
+  const oneLine = TEST_CA.replaceAll("\n", " ");
+  const [pem] = pemCerts(`junk before ${oneLine} ${oneLine}`);
+  assert(pem === TEST_CA + "\n", pem);
+  assert(pemCerts(`${TEST_CA}\n${TEST_CA}`).length === 2, "two certificates");
+  assert(pemCerts("  ").length === 0, "empty");
+  let said = "";
+  try {
+    pemCerts("not a certificate");
+  } catch (e) {
+    said = String((e as Error).message);
+  }
+  assert(said.includes("isn't PEM"), said);
 });

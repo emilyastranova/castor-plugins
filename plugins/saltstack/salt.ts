@@ -12,6 +12,8 @@ export interface SaltSettings {
   workdir?: string;
   tag_grains?: string;
   install_tools?: boolean;
+  /** PEM of the CA that signed salt-api's certificate (a private CA), on top of Deno's own roots. */
+  ca_cert?: string;
 }
 
 export type Grains = Record<string, unknown>;
@@ -31,7 +33,7 @@ export interface RunResult {
   stderr: string;
 }
 
-type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+type Fetch = (input: string, init?: RequestInit & { client?: Deno.HttpClient }) => Promise<Response>;
 
 export class SaltError extends Error {}
 
@@ -64,17 +66,40 @@ export function jobDir(workdir: string | undefined, jobId: string): string {
   return `${(workdir || "/var/tmp/castor").replace(/\/+$/, "")}/${jobId}`;
 }
 
+/**
+ * The certificates in what was pasted, as PEM Deno reads. A one-line settings field loses the line
+ * breaks, so each certificate's body is read between its markers and wrapped again at 64.
+ */
+export function pemCerts(text: string | undefined): string[] {
+  const out: string[] = [];
+  const re = /-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/g;
+  for (const m of (text ?? "").matchAll(re)) {
+    const body = m[1].replace(/[^A-Za-z0-9+/=]/g, "");
+    if (body) out.push(`-----BEGIN CERTIFICATE-----\n${body.match(/.{1,64}/g)!.join("\n")}\n-----END CERTIFICATE-----\n`);
+  }
+  if ((text ?? "").trim() && !out.length) throw new SaltError("The CA certificate isn't PEM (-----BEGIN CERTIFICATE----- …)");
+  return out;
+}
+
 export class Salt {
   #token: string | null = null;
   #base: string;
+  /** Trusts the CA from the settings, when there is one; else fetch's own (Deno's bundled roots). */
+  readonly client?: Deno.HttpClient;
 
   constructor(private s: SaltSettings, private fetcher: Fetch = fetch) {
     if (!s.api_url) throw new SaltError("No Salt API URL: set it in the plugin's settings");
     this.#base = s.api_url.replace(/\/+$/, "");
+    const caCerts = pemCerts(s.ca_cert);
+    if (caCerts.length) this.client = Deno.createHttpClient({ caCerts });
+  }
+
+  #fetch(url: string, init: RequestInit): Promise<Response> {
+    return this.fetcher(url, this.client ? { ...init, client: this.client } : init);
   }
 
   async #login(): Promise<string> {
-    const r = await this.fetcher(`${this.#base}/login`, {
+    const r = await this.#fetch(`${this.#base}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ username: this.s.username, password: this.s.password, eauth: this.s.eauth || "pam" }),
@@ -89,7 +114,7 @@ export class Salt {
   /** One lowstate call (a list of one), logging in again once if the token expired. */
   async call(low: Record<string, unknown>, again = true): Promise<unknown> {
     const token = this.#token ?? (await this.#login());
-    const r = await this.fetcher(`${this.#base}/`, {
+    const r = await this.#fetch(`${this.#base}/`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json", "X-Auth-Token": token },
       body: JSON.stringify([low]),
@@ -104,7 +129,7 @@ export class Salt {
 
   async get(path: string, again = true): Promise<unknown> {
     const token = this.#token ?? (await this.#login());
-    const r = await this.fetcher(`${this.#base}${path}`, { headers: { Accept: "application/json", "X-Auth-Token": token } });
+    const r = await this.#fetch(`${this.#base}${path}`, { headers: { Accept: "application/json", "X-Auth-Token": token } });
     if (r.status === 401 && again) {
       this.#token = null;
       return this.get(path, false);
